@@ -30,4 +30,8 @@ for config in Debug Release; do
         -destination 'generic/platform=macOS' -derivedDataPath .build/check -skipPackagePluginValidation -skipMacroValidation \
         CODE_SIGNING_ALLOWED=NO build -quiet
 done
+archs="$(lipo -archs .build/check/Build/Products/Release/AgentPhone.app/Contents/MacOS/AgentPhone)"
+for arch in arm64 x86_64; do
+    echo "$archs" | grep -qw "$arch" || { echo "Release binary missing $arch (got: $archs)" >&2; exit 1; }
+done
 echo "OK"

@@ -2,6 +2,14 @@
 
 Versions cover the daemon, the CLI and the Agent Phone macOS app together.
 
+## Unreleased
+
+### Fixed
+
+- **Intel Mac support for Agent Phone.** Release builds of `Agent Phone.app` now
+  ship as a universal (`arm64` + `x86_64`) binary alongside the existing universal
+  LiveKit frameworks, instead of `arm64`-only.
+
 ## 0.3.0 (2026-11-10)
 
 ### Added
