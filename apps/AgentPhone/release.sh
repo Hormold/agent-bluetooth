@@ -28,6 +28,7 @@ xcodegen generate >/dev/null
 
 echo "Building $VERSION (Release, Developer ID)..."
 xcodebuild -project AgentPhone.xcodeproj -scheme AgentPhone -configuration Release \
+  -destination 'generic/platform=macOS' \
   -derivedDataPath "$DIST" \
   CODE_SIGN_STYLE=Manual \
   CODE_SIGN_IDENTITY="Developer ID Application" \
@@ -40,6 +41,10 @@ xcodebuild -project AgentPhone.xcodeproj -scheme AgentPhone -configuration Relea
 
 mkdir -p "$OUT"
 ditto "$DIST/Build/Products/Release/AgentPhone.app" "$OUT/$APP_NAME"
+archs="$(lipo -archs "$OUT/$APP_NAME/Contents/MacOS/AgentPhone")"
+for arch in arm64 x86_64; do
+  echo "$archs" | grep -qw "$arch" || { echo "Release binary missing $arch (got: $archs)" >&2; exit 1; }
+done
 
 echo "Notarizing..."
 ditto -c -k --keepParent "$OUT/$APP_NAME" "$OUT.zip"
