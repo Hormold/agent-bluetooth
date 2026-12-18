@@ -18,13 +18,16 @@ from .core.context import Context
 from .core.router import CallRouter
 from .core.settings import SettingsStore
 from .core.settings import apply as settings_apply
-from .core.watchdog import heartbeat, sd_notify, write_pidfile
+from .core.watchdog import hard_exit, heartbeat, sd_notify, write_pidfile
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable
+
     from .core.ports import Component, Directory, Messages
 
 log = logging.getLogger("agent_bluetooth")
 SHUTDOWN_TIMEOUT_S = 6  # under systemd's stop timeout, so we exit before a SIGKILL
+STEP_TIMEOUT_S = 2  # keep each pre-radio stop bounded so radio.close() gets its budget
 
 
 class App:
@@ -92,12 +95,18 @@ class App:
         for t in starts:
             t.cancel()
         # Time-box shutdown: a stuck USB close must not turn into a SIGKILL that
-        # leaves the dongle wedged for the next start.
+        # leaves the dongle wedged for the next start. If anything timed out,
+        # exit via os._exit(0) so atexit doesn't call libusb_exit() while
+        # Bumble's background libusb_handle_events() thread is still running.
+        dirty = False
         try:
-            await asyncio.wait_for(self._shutdown(), timeout=SHUTDOWN_TIMEOUT_S)
+            dirty = await asyncio.wait_for(self._shutdown(), timeout=SHUTDOWN_TIMEOUT_S)
         except TimeoutError:
+            dirty = True
             log.warning("shutdown timed out; exiting anyway")
         pidfile.unlink(missing_ok=True)
+        if dirty:
+            hard_exit(0, "shutdown left background resources active")
 
     async def _supervise(self, component: Component) -> None:
         try:
@@ -105,25 +114,36 @@ class App:
         except Exception:
             log.exception("component %s failed to start", type(component).__name__)
 
-    async def _shutdown(self) -> None:
-        await self.api.stop()
+    async def _shutdown(self) -> bool:
+        dirty = False
+        await _bounded(self.api.stop(), "http api stop")
         for c in reversed(self.components()):
-            try:
-                await c.stop()
-            except Exception:
-                log.debug("stop of %s failed", type(c).__name__, exc_info=True)
+            await _bounded(c.stop(), f"stop of {type(c).__name__}")
         # What the router holds per call (players, tapes, rooms), then every
         # task still running, and only then the transports those tasks use.
-        await self.router.aclose()
-        await self.automations.aclose()
-        await self.ctx.tasks.aclose()
-        await self.ctx.bus.tasks.aclose()
+        await _bounded(self.router.aclose(), "router close")
+        await _bounded(self.automations.aclose(), "automations close")
+        await self.ctx.tasks.aclose(timeout=STEP_TIMEOUT_S)
+        await self.ctx.bus.tasks.aclose(timeout=STEP_TIMEOUT_S)
         for resource in self.ctx.resources():
             if close := getattr(resource, "close", None):
                 try:
                     await close()
+                except TimeoutError:
+                    dirty = True
+                    log.warning("resource %s close timed out", type(resource).__name__)
                 except Exception:
                     log.debug("resource close failed", exc_info=True)
+        return dirty
+
+
+async def _bounded(coro: Awaitable[object], label: str) -> None:
+    try:
+        await asyncio.wait_for(coro, timeout=STEP_TIMEOUT_S)
+    except TimeoutError:
+        log.warning("%s timed out after %.0fs", label, STEP_TIMEOUT_S)
+    except Exception:
+        log.debug("%s failed", label, exc_info=True)
 
 
 def run_config(config_path: str, instance: str | None = None, *, verbose: bool = False) -> None:

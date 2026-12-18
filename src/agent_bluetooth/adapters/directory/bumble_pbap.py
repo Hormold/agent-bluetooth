@@ -56,8 +56,12 @@ class BumblePbapDirectory:
     async def start(self) -> None:
         self._load()
         self.ctx.bus.subscribe(self._on_event)
-        radio = await BumbleRadio.shared(self.ctx)
-        self.pbap = BumblePbap(radio)
+
+    async def _ensure_pbap(self) -> BumblePbap:
+        if self.pbap is None:
+            radio = await BumbleRadio.shared(self.ctx)
+            self.pbap = BumblePbap(radio)
+        return self.pbap
 
     async def stop(self) -> None:
         self._task = None
@@ -122,10 +126,11 @@ class BumblePbapDirectory:
 
     async def _sync_kind(self, kind: str) -> None:
         async with self._lock:
+            pbap = await self._ensure_pbap()
             address = self._peer()
-            if address is None or self.pbap is None:
+            if address is None:
                 raise RuntimeError("phone not connected")
-            fetch = self.pbap.contacts if kind == "contacts" else self.pbap.history
+            fetch = pbap.contacts if kind == "contacts" else pbap.history
             self.syncing = kind
             started = time.time()
             try:

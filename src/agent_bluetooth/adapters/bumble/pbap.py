@@ -11,10 +11,10 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from bumble import rfcomm
 from bumble.core import UUID
 
 from .obex import ObexClient, app_params
+from .sdp_rfcomm import find_rfcomm_channel
 
 if TYPE_CHECKING:
     from bumble.device import Connection
@@ -73,7 +73,7 @@ class BumblePbap:
         conn = self._connection(address)
         if conn is None:
             raise RuntimeError("phone not connected")
-        channel = await rfcomm.find_rfcomm_channel_with_uuid(conn, PBAP_UUID)
+        channel = await find_rfcomm_channel(conn, PBAP_UUID)
         if channel is None:
             raise RuntimeError("phone has no PBAP service")
         mux = await self.radio.multiplexer(conn)

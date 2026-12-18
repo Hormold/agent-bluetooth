@@ -35,14 +35,20 @@ if TYPE_CHECKING:
 log = logging.getLogger("owner-tools")
 
 DAEMON = os.getenv("AGENT_BLUETOOTH_URL", "http://127.0.0.1:8080")
+DAEMON_KEY = os.getenv("AGENT_BLUETOOTH_KEY", "")
 OWNER = os.getenv("OWNER_NAME", "the owner")
 ASK_TIMEOUT = float(os.getenv("ASK_TIMEOUT", "180"))  # seconds to wait for an answer
+
+
+def daemon_headers() -> dict[str, str]:
+    return {"Authorization": f"Bearer {DAEMON_KEY}"} if DAEMON_KEY else {}
 
 
 class OwnerTools:
     """Mixin: put it before `Agent` in the bases."""
 
-    _pending: asyncio.Future[str] | None = None
+    _pending: asyncio.Future[str | None] | None = None
+    _ask_lock: asyncio.Lock | None = None
     _owner_tasks: set[asyncio.Task[Any]]
 
     def spawn(self, coro: Coroutine[Any, Any, Any]) -> None:
@@ -76,18 +82,29 @@ class OwnerTools:
         self._pending.set_result(text)
         return True
 
+    def cancel_owner_wait(self) -> None:
+        """Unblock any open ask_owner wait (e.g. when the owner takes over on mic)."""
+        if self.asking and self._pending is not None:
+            self._pending.set_result(None)
+
+    def _get_ask_lock(self) -> asyncio.Lock:
+        if self._ask_lock is None:
+            self._ask_lock = asyncio.Lock()
+        return self._ask_lock
+
     async def wait_for_owner(self, question: str) -> str | None:
         """Raise the question card and wait for the answer; None on timeout."""
-        self._pending = asyncio.get_running_loop().create_future()
-        self.attention("question", question)
-        try:
-            async with asyncio.timeout(ASK_TIMEOUT):
-                return await self._pending
-        except TimeoutError:
-            return None
-        finally:
-            self._pending = None
-            self.clear_attention()
+        async with self._get_ask_lock():
+            self._pending = asyncio.get_running_loop().create_future()
+            self.attention("question", question)
+            try:
+                async with asyncio.timeout(ASK_TIMEOUT):
+                    return await self._pending
+            except TimeoutError:
+                return None
+            finally:
+                self._pending = None
+                self.clear_attention()
 
     @function_tool
     async def ask_owner(self, question: str) -> str:
@@ -108,7 +125,7 @@ class OwnerTools:
 async def post_attention(kind: str, text: str = "") -> None:
     try:
         room = get_job_context().room.name
-        async with aiohttp.ClientSession() as http:
+        async with aiohttp.ClientSession(headers=daemon_headers()) as http:
             await http.post(
                 f"{DAEMON}/api/calls/attention", json={"kind": kind, "text": text, "room": room}
             )

@@ -167,8 +167,9 @@ class CallRouter:
         if line.call.state in ("active", "dialing"):
             if line.empty_check is not None:
                 line.empty_check.cancel()
+            grace = 0.0 if d.get("reason") == "room_deleted" else EMPTY_ROOM_GRACE_S
             line.empty_check = self.tasks.spawn(
-                self._hangup_if_still_empty(line), name=f"empty-room:{line.call.id}"
+                self._hangup_if_still_empty(line, grace=grace), name=f"empty-room:{line.call.id}"
             )
 
     async def _hangup_if_still_empty(self, line: Line, grace: float = EMPTY_ROOM_GRACE_S) -> None:
@@ -198,7 +199,11 @@ class CallRouter:
     async def _route(self, line: Line) -> None:
         """Automatic routing, one task per call; cancelled when the call ends."""
         call = line.call
-        if call.direction == "in" and not call.number and rules_need_caller(self.rules):
+        if (
+            call.direction == "in"
+            and not call.number
+            and (rules_need_caller(self.rules) or self.directory is not None)
+        ):
             await self._wait_for_number(call)
         self._identify(call)
         async with line.lock:

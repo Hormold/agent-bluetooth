@@ -34,11 +34,12 @@ agent-bluetooth dtmf '1#'
 agent-bluetooth hangup
 ```
 
-`call` accepts a request; `call.active` confirms the connection. `wait` watches
-live events only and exits 1 on timeout. If the call might answer before `wait`
-starts, start the waiter in another terminal first. Use `status` to check a call
-already active. Match keys refer to event data; nested keys use dots. Repeat
-`--match` to require several fields. `watch call sms` streams JSON lines.
+`call` accepts a request; `call.active` confirms the connection. `wait` accepts
+one or more event types (e.g. `wait call.attention call.summary call.failed`)
+and exits 1 on timeout. Pass `--since-ts <unix_ts>` (captured before `call`) to
+check recent events without a race, or start `wait` first. Use `status` to check
+a call already active. Match keys refer to event data; nested keys use dots.
+Repeat `--match` to require several fields. `watch call sms` streams JSON lines.
 
 ## Have a voice agent make the call
 

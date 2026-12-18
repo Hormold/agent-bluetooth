@@ -12,7 +12,7 @@ cleanup() { for p in "${PIDS[@]}"; do kill -TERM "$p" 2>/dev/null && wait "$p" 2
 trap cleanup EXIT
 fail() { echo "SCENARIO FAIL [$SCENARIO]: $*" >&2; tail -30 "$DIR"/*.log >&2; exit 1; }
 
-api() { curl -s -X "$1" "localhost:$2$3" ${4:+-d "$4"}; }
+api() { curl -s -X "$1" "localhost:$2$3" ${4:+-H 'content-type: application/json' -d "$4"}; }
 # py <port> <expr>: evaluate a Python expression over /api/debug as `d`.
 py() { api GET "$1" /api/debug | uv run --quiet python -c "import json,sys; d=json.load(sys.stdin); print($2)"; }
 events() { py "$1" '" ".join(e["type"] for e in d["events"])'; }

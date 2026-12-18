@@ -30,7 +30,16 @@ import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from agent import DTMF, PHONE, PhoneAgent, answered_in_time, place_call, report, serve_owner
+from agent import (
+    DTMF,
+    PHONE,
+    PhoneAgent,
+    answered_in_time,
+    place_call,
+    post_summary,
+    report,
+    serve_owner,
+)
 from ivr_menu import (
     CODE_DIGITS,
     CODE_PROMPT,
@@ -271,10 +280,14 @@ class IvrAgent(OwnerTools, PhoneAgent):
         live(f"--- call to {self.number} connected; listening to the menu")
 
     async def owner_joined(self) -> None:
-        live("(owner is listening)")
+        self.cancel_owner_wait()
+        self.clear_attention()
+        self._voice = False
+        self.session.interrupt(force=True)
+        live("(owner took over on mic)")
 
     def owner_left(self) -> None:
-        live("(owner stopped listening)")
+        live("(owner muted mic)")
 
     def owner_says(self, text: str) -> None:
         """The app's Say box: the answer while ask_owner waits, otherwise words
@@ -398,10 +411,17 @@ class IvrAgent(OwnerTools, PhoneAgent):
 
 def _mask_file(path: Path) -> None:
     if path.exists():
-        path.write_text(mask(path.read_text()))
+        masked = mask(path.read_text())
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(masked)
 
 
-server = AgentServer(port=int(os.getenv("AGENT_HTTP_PORT", "8091")))
+server = AgentServer(
+    host=os.getenv("AGENT_HOST", "127.0.0.1"),
+    port=int(os.getenv("AGENT_HTTP_PORT", "8091")),
+    shutdown_process_timeout=float(os.getenv("AGENT_SHUTDOWN_TIMEOUT", "30")),
+)
 
 
 @server.rtc_session(agent_name=AGENT_NAME)
@@ -419,6 +439,7 @@ async def ivr_agent(ctx: JobContext) -> None:
     await ctx.wait_for_participant(identity=PHONE)
     if not await answered_in_time(ctx):
         live("=== no answer")
+        await post_summary(ctx.room.name, "Nobody picked up.")
         ctx.shutdown()
         return
 

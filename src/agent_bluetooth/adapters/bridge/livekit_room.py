@@ -62,6 +62,7 @@ class _Session:
     # two attach calls must not interleave or we publish two phone tracks.
     attach_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     publication_sid: str | None = None
+    deleted: bool = False
 
     def __post_init__(self) -> None:
         self.tasks = Tasks(f"room:{self.name}")
@@ -105,7 +106,9 @@ class LiveKitBridge:
     def participants(self, call: Call) -> int:
         """People/agents in the call's room besides the phone itself."""
         s = self.sessions.get(call.id)
-        return len(s.room.remote_participants) if s else 0
+        if s is None or s.deleted or not s.room.isconnected():
+            return 0
+        return len(s.room.remote_participants)
 
     def join_info(self, room: str, identity: str) -> dict[str, Any]:
         token = self._token(identity).with_grants(
@@ -221,7 +224,10 @@ class LiveKitBridge:
         if s is None:
             return
         await self._detach(s)
-        await s.room.disconnect()
+        try:
+            await asyncio.wait_for(s.room.disconnect(), timeout=2.0)
+        except TimeoutError:
+            log.warning("room %s disconnect timed out", s.name)
         log.info("room %s closed", s.name)
 
     # internals -------------------------------------------------------------
@@ -233,9 +239,27 @@ class LiveKitBridge:
         # handler drops the trailing ones it doesn't need.
         s.room.on("participant_connected", partial(self._on_participant, s, E.ROOM_JOINED))
         s.room.on("participant_disconnected", partial(self._on_participant, s, E.ROOM_LEFT))
+        s.room.on("disconnected", partial(self._on_disconnected, s))
         s.room.on("sip_dtmf_received", partial(self._on_dtmf, s))
         s.room.on("track_subscribed", partial(self._on_track_subscribed, s))
         s.room.on("track_unsubscribed", partial(self._on_track_unsubscribed, s))
+
+    def _on_disconnected(self, s: _Session, reason: rtc.DisconnectReason) -> None:
+        """When an agent ends a call via delete_room, LiveKit emits disconnected
+        (ROOM_DELETED) without participant_disconnected; signal room.left so
+        the router hangs up the phone instead of leaving dead air."""
+        if self.sessions.get(s.call.id) is not s:
+            return
+        if reason in (rtc.DisconnectReason.ROOM_DELETED, rtc.DisconnectReason.ROOM_CLOSED):
+            s.deleted = True
+            self.bus.publish(
+                E.ROOM_LEFT,
+                call_id=s.call.id,
+                room=s.name,
+                identity="",
+                others=0,
+                reason="room_deleted",
+            )
 
     def _on_participant(self, s: _Session, event: str, p: rtc.RemoteParticipant) -> None:
         self.bus.publish(

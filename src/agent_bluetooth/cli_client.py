@@ -118,40 +118,87 @@ def _sse_event(raw: bytes) -> JsonObject | None:
     return json.loads(line[len(_SSE_DATA) :].strip()) if line.startswith(_SSE_DATA) else None
 
 
+def _event_hit(
+    event: JsonObject,
+    wanted: set[str],
+    filters: dict[str, str],
+    since_ts: float | None,
+) -> bool:
+    if event.get("type") not in wanted:
+        return False
+    if since_ts is not None and float(event.get("ts", 0)) < since_ts:
+        return False
+    return _matches(event, filters)
+
+
+async def _recent_match(
+    client: aiohttp.ClientSession,
+    args: argparse.Namespace,
+    wanted: set[str],
+    filters: dict[str, str],
+    since_ts: float,
+) -> JsonObject | None:
+    async with client.get(
+        _url(args, "/api/status"), headers={"Accept": "application/json"}
+    ) as resp:
+        if resp.status >= HTTPStatus.BAD_REQUEST:
+            fail(await resp.text(), status=resp.status)
+        status = await resp.json()
+    for event in status.get("recent", []):
+        if isinstance(event, dict) and _event_hit(event, wanted, filters, since_ts):
+            return event
+    return None
+
+
 async def _wait(
-    args: argparse.Namespace, event_type: str, filters: dict[str, str], seconds: float
+    args: argparse.Namespace,
+    event_types: list[str],
+    filters: dict[str, str],
+    seconds: float,
+    since_ts: float | None = None,
 ) -> None:
-    headers = {"Accept": "text/event-stream"}
-    if args.key:
-        headers["Authorization"] = f"Bearer {args.key}"
+    wanted = set(event_types)
+    headers = {"Authorization": f"Bearer {args.key}"} if args.key else {}
     url = _url(args, "/api/events")
     try:
+        # Open SSE before checking recent events so nothing arriving mid-replay is lost.
         async with (
             aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=seconds), headers=headers
             ) as client,
-            client.get(url) as response,
+            client.get(url, headers={"Accept": "text/event-stream"}) as response,
         ):
             if response.status >= HTTPStatus.BAD_REQUEST:
                 fail(await response.text(), status=response.status)
+            if (
+                since_ts is not None
+                and (hit := await _recent_match(client, args, wanted, filters, since_ts))
+                is not None
+            ):
+                out(hit)
+                return
             async for raw in response.content:
                 event = _sse_event(raw)
-                if event is not None and event["type"] == event_type and _matches(event, filters):
+                if event is not None and _event_hit(event, wanted, filters, since_ts):
                     out(event)
                     return
             fail("Event stream closed before a matching event arrived")
     except TimeoutError:
-        fail(f"Timed out after {seconds:g}s waiting for {event_type}", code=1)
+        fail(f"Timed out after {seconds:g}s waiting for {', '.join(event_types)}", code=1)
     except (aiohttp.ClientError, OSError) as e:
         fail(f"Cannot read events from {args.host}: {e}")
 
 
 def wait_for(
-    args: argparse.Namespace, event_type: str, filters: dict[str, str], timeout: float
+    args: argparse.Namespace,
+    event_types: list[str],
+    filters: dict[str, str],
+    timeout: float,
+    since_ts: float | None = None,
 ) -> None:
-    """Print the first live event of `event_type` matching `filters`; exit 1 on timeout."""
+    """Print the first event in `event_types` matching `filters`; exit 1 on timeout."""
     try:
-        asyncio.run(_wait(args, event_type, filters, timeout))
+        asyncio.run(_wait(args, event_types, filters, timeout, since_ts))
     except KeyboardInterrupt:
         fail("Interrupted", code=EXIT_INTERRUPTED)
 
