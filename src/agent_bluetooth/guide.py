@@ -58,10 +58,11 @@ owner's typed answer comes back as a say line (topic "owner"). Try it:
   agent-bluetooth attention clear
 Phone menus and hold queues: examples/livekit-agent/ivr_agent.py, and the
 phone-menu-calls skill. Owner API for agent authors: docs/OWNER.md.
-wait consumes LIVE SSE events only. Start it before the triggering action if
-that action may emit immediately, in another terminal or background process.
-It does not replay events; status shows calls already active. Match keys are
-relative to data, support dotted paths, and repeated --match filters use AND.
+wait accepts one or more event types and consumes live SSE events. Pass
+--since-ts <unix_ts> to also check recent events (subscribing to SSE first so
+nothing arriving mid-replay is missed). Match keys are relative to data,
+support dotted paths, and repeated --match filters use AND.
+  agent-bluetooth wait call.attention call.summary call.failed --timeout 900 --since-ts 1700000000
   agent-bluetooth wait sms.received --timeout 60 --match sender=+15551234567
   agent-bluetooth watch call sms
 

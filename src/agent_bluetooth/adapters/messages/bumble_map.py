@@ -13,13 +13,13 @@ import logging
 import xml.etree.ElementTree as ET
 from typing import TYPE_CHECKING, Any
 
-from bumble import rfcomm
 from bumble.core import UUID
 
 from ...core.events import E
 from ...core.tasks import Tasks
 from ..bumble.obex import ObexClient, app_params
 from ..bumble.radio import BumbleRadio
+from ..bumble.sdp_rfcomm import find_rfcomm_channel
 
 if TYPE_CHECKING:
     from ...core.context import Context
@@ -46,7 +46,6 @@ class BumbleMapMessages:
         self._seen: dict[str, None] = {}  # insertion-ordered set, capped at SEEN_MAX
 
     async def start(self) -> None:
-        self.radio = await BumbleRadio.shared(self.ctx)
         self.bus.subscribe(self._on_event)
 
     async def stop(self) -> None:
@@ -96,14 +95,13 @@ class BumbleMapMessages:
             await obex.aclose()
 
     async def _open(self, address: str) -> ObexClient | None:
-        conn = next(
-            c for c in self.radio.device.connections.values() if str(c.peer_address) == address
-        )
-        channel = await rfcomm.find_rfcomm_channel_with_uuid(conn, MAS_UUID)
+        radio = await BumbleRadio.shared(self.ctx)
+        conn = next(c for c in radio.device.connections.values() if str(c.peer_address) == address)
+        channel = await find_rfcomm_channel(conn, MAS_UUID)
         if channel is None:
             log.warning("phone has no MAP service; SMS disabled")
             return None
-        mux = await self.radio.multiplexer(conn)
+        mux = await radio.multiplexer(conn)
         obex = ObexClient(await mux.open_dlc(channel))
         try:
             await obex.connect(MAS_TARGET)

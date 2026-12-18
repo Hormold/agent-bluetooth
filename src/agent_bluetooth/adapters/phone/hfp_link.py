@@ -135,6 +135,8 @@ class LinkSupervisor:
 
     def _check_offline_deadline(self) -> None:
         limit = self.timing.offline_restart
+        if limit <= 0:
+            return
         if self._lost_at and asyncio.get_running_loop().time() - self._lost_at > limit:
             fatal(5, f"phone link lost {limit:.0f}s ago and not recovered")
 

@@ -73,3 +73,13 @@ def fatal(code: int, reason: str) -> NoReturn:
     for handler in logging.getLogger().handlers:
         handler.flush()
     os._exit(code)
+
+
+def hard_exit(code: int, reason: str) -> NoReturn:
+    """Exit without running Python/atexit finalizers (e.g. after a shutdown
+    timeout when a libusb event thread may still be alive, where libusb_exit()
+    would abort the process with SIGABRT)."""
+    log.warning("%s; forcing exit (%d)", reason, code)
+    for handler in logging.getLogger().handlers:
+        handler.flush()
+    os._exit(code)

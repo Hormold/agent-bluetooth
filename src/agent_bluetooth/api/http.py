@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import logging
 import time
+import urllib.parse
 import uuid
 from collections import deque
 from pathlib import Path
@@ -91,22 +93,31 @@ class HttpApi:
         r.add_post("/api/settings", self.set_settings)
         r.add_post("/api/token", self.token)
         r.add_post("/api/simulate/{kind}", self.simulate)
-        self._runner = web.AppRunner(server, handler_cancellation=True)
+        self._runner = web.AppRunner(server, handler_cancellation=True, shutdown_timeout=1.5)
         await self._runner.setup()
         await web.TCPSite(self._runner, self.host, self.port).start()
         log.info("http api on http://%s:%s", self.host, self.port)
 
     async def stop(self) -> None:
+        self.app.ctx.bus.close()  # end open /api/events SSE streams before runner cleanup
+        await asyncio.sleep(0)
         if self._runner:
             await self._runner.cleanup()
         await self._tasks.aclose()
 
-    @web.middleware
-    async def _auth(self, request: web.Request, handler: Handler) -> web.StreamResponse:
-        if self.api_key and request.path.startswith("/api/"):
+    def _guard(self, request: web.Request) -> web.Response | None:
+        if not request.path.startswith("/api/"):
+            return None
+        if self.api_key:
             given = request.headers.get("Authorization", "").removeprefix("Bearer ")
             if (given or request.query.get("key")) != self.api_key:
                 return web.json_response({"error": "bad api key"}, status=401)
+        return _check_csrf(request) if request.method == "POST" else None
+
+    @web.middleware
+    async def _auth(self, request: web.Request, handler: Handler) -> web.StreamResponse:
+        if (rejected := self._guard(request)) is not None:
+            return rejected
         try:
             return await handler(request)
         except (ValueError, KeyError) as e:
@@ -151,14 +162,16 @@ class HttpApi:
         resp = web.StreamResponse(
             headers={"Content-Type": "text/event-stream", "Cache-Control": "no-cache"}
         )
-        await resp.prepare(request)
-        try:
-            async for event in self.app.ctx.bus.stream():
-                await resp.write(
-                    f"event: {event.type}\ndata: {json.dumps(event.to_dict())}\n\n".encode()
-                )
-        except ConnectionResetError:
-            pass  # A wait/watch client finished and closed its stream.
+        resp.force_close()  # don't hold a keep-alive socket open during shutdown
+        with self.app.ctx.bus.queue() as q:
+            await resp.prepare(request)
+            try:
+                while (event := await q.get()) is not None:
+                    await resp.write(
+                        f"event: {event.type}\ndata: {json.dumps(event.to_dict())}\n\n".encode()
+                    )
+            except ConnectionResetError:
+                pass  # A wait/watch client finished and closed its stream.
         return resp
 
     async def dial(self, request: web.Request) -> web.Response:
@@ -389,6 +402,20 @@ class HttpApi:
             return web.json_response({"ok": True})
 
         return handler
+
+
+def _check_csrf(request: web.Request) -> web.Response | None:
+    """Block cross-origin browser POSTs (including text/plain simple requests
+    that skip CORS preflight) even when api_key is unset."""
+    origin = request.headers.get("Origin")
+    if origin and urllib.parse.urlsplit(origin).netloc != request.host:
+        return web.json_response({"error": "cross-origin request rejected"}, status=403)
+    fetch_site = request.headers.get("Sec-Fetch-Site")
+    if fetch_site and fetch_site not in ("same-origin", "none"):
+        return web.json_response({"error": "cross-site request rejected"}, status=403)
+    if request.can_read_body and request.content_type != "application/json":
+        return web.json_response({"error": "Content-Type must be application/json"}, status=415)
+    return None
 
 
 class _RingLog(logging.Handler):

@@ -320,7 +320,7 @@ def _watch(args: argparse.Namespace) -> None:
 
 
 def _wait(args: argparse.Namespace) -> None:
-    wait_for(args, args.event_type, _pairs(args.match), args.wait_timeout)
+    wait_for(args, args.event_types, _pairs(args.match), args.wait_timeout, args.since_ts)
 
 
 COMMANDS: dict[str, Handler] = {

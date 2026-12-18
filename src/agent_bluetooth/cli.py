@@ -29,6 +29,13 @@ def _positive(value: str) -> float:
     return number
 
 
+def _finite(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise argparse.ArgumentTypeError("timestamp must be a finite number")
+    return number
+
+
 def _add_global_options(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--host",
@@ -52,10 +59,21 @@ def _add_event_parsers(sub: argparse._SubParsersAction[_Parser]) -> None:
     w = sub.add_parser("watch", help="stream events as JSON lines")
     w.add_argument("families", nargs="*", help="filter: phone call room sms playback")
 
-    wait = sub.add_parser("wait", help="wait for one matching live event; timeout exits 1")
-    wait.add_argument("event_type", help="exact type, e.g. call.active")
+    wait = sub.add_parser("wait", help="wait for one matching event; timeout exits 1")
+    wait.add_argument(
+        "event_types",
+        nargs="+",
+        metavar="event_type",
+        help="one or more exact types, e.g. call.attention call.summary call.failed",
+    )
     wait.add_argument(
         "--timeout", dest="wait_timeout", type=_positive, default=DEFAULT_WAIT_TIMEOUT_S
+    )
+    wait.add_argument(
+        "--since-ts",
+        type=_finite,
+        default=None,
+        help="also match recent daemon events with ts >= this Unix timestamp (race-free replay)",
     )
     wait.add_argument(
         "--match",

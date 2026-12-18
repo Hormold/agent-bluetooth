@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections import deque
 from collections.abc import Awaitable, Callable
@@ -12,7 +13,7 @@ from .events import E, Event
 from .tasks import Tasks
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Generator
 
 log = logging.getLogger(__name__)
 Handler = Callable[[Event], Awaitable[None]]
@@ -29,7 +30,8 @@ class EventBus:
         self.backlog = backlog
         self._handlers: list[Handler] = []
         self._enrichers: list[Enricher] = []
-        self._queues: set[asyncio.Queue[Event]] = set()
+        self._queues: set[asyncio.Queue[Event | None]] = set()
+        self._closed = False
         self.history: deque[Event] = deque(maxlen=history)
         self.tasks = Tasks(f"{instance}:bus")  # handler dispatch; App.run closes it last
 
@@ -59,15 +61,33 @@ class EventBus:
             queue.put_nowait(event)
         return event
 
+    def close(self) -> None:
+        """Wake every active SSE stream so HTTP shutdown finishes immediately."""
+        self._closed = True
+        for queue in list(self._queues):
+            if queue.full():
+                queue.get_nowait()
+            queue.put_nowait(None)
+
+    @contextlib.contextmanager
+    def queue(self) -> Generator[asyncio.Queue[Event | None]]:
+        """Register an SSE queue synchronously (before sending HTTP headers) so
+        a client can never miss an event published right after connecting."""
+        q: asyncio.Queue[Event | None] = asyncio.Queue(self.backlog)
+        if self._closed:
+            q.put_nowait(None)
+        else:
+            self._queues.add(q)
+        try:
+            yield q
+        finally:
+            self._queues.discard(q)
+
     async def stream(self) -> AsyncIterator[Event]:
         """Live feed for SSE clients."""
-        queue: asyncio.Queue[Event] = asyncio.Queue(self.backlog)
-        self._queues.add(queue)
-        try:
-            while True:
-                yield await queue.get()
-        finally:
-            self._queues.discard(queue)
+        with self.queue() as q:
+            while (event := await q.get()) is not None:
+                yield event
 
     @staticmethod
     async def _safe(handler: Handler, event: Event) -> None:
